@@ -81,6 +81,12 @@ def treewidth_min_fill_in(G):
     -------
     Treewidth decomposition : (int, Graph) tuple
         2-tuple with treewidth and the corresponding decomposed tree.
+
+    Notes
+    -----
+    Elimination uses :class:`MinFillInHeuristic`, which returns the same node
+    choices as :func:`min_fill_in_heuristic` while maintaining fill-in scores
+    incrementally after each elimination.
     """
     fill_heuristic = MinFillInHeuristic(G)
     return treewidth_decomp(G, fill_heuristic.best_node)
