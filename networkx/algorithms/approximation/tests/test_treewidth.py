@@ -7,6 +7,7 @@ from networkx.algorithms.approximation import (
 )
 from networkx.algorithms.approximation.treewidth import (
     MinDegreeHeuristic,
+    MinFillInHeuristic,
     min_fill_in_heuristic,
 )
 
@@ -272,3 +273,77 @@ class TestTreewidthMinFillIn:
 
         # check only the first 2 elements for equality
         assert steps[:2] == [6, 5]
+
+    def test_incremental_matches_naive_first_steps(self):
+        """MinFillInHeuristic must match min_fill_in_heuristic choices."""
+        graph = {
+            n: set(self.deterministic_graph[n]) - {n} for n in self.deterministic_graph
+        }
+        fill_heuristic = MinFillInHeuristic(self.deterministic_graph)
+        elim_node = fill_heuristic.best_node(graph)
+        steps = []
+
+        while elim_node is not None:
+            steps.append(elim_node)
+            nbrs = graph[elim_node]
+
+            for u, v in itertools.combinations(nbrs, 2):
+                if v not in graph[u]:
+                    graph[u].add(v)
+                    graph[v].add(u)
+
+            for u in list(graph[elim_node]):
+                graph[u].remove(elim_node)
+
+            del graph[elim_node]
+            elim_node = fill_heuristic.best_node(graph)
+
+        assert steps[:2] == [6, 5]
+
+    def test_incremental_matches_naive_random_graphs(self):
+        """Elimination order must match the naive scan on varied graphs."""
+        graphs = [
+            nx.gnm_random_graph(40, 80, seed=0),
+            nx.gnm_random_graph(50, 120, seed=1),
+            nx.barabasi_albert_graph(40, 2, seed=2),
+            nx.watts_strogatz_graph(40, 4, 0.2, seed=3),
+            nx.grid_2d_graph(6, 6),
+            nx.star_graph(20),
+            nx.path_graph(25),
+            nx.complete_graph(8),
+            nx.petersen_graph(),
+        ]
+        for G in graphs:
+            naive_graph = {n: set(G[n]) - {n} for n in G}
+            incr_graph = {n: set(G[n]) - {n} for n in G}
+            fill_heuristic = MinFillInHeuristic(G)
+
+            naive_steps = []
+            elim = min_fill_in_heuristic(naive_graph)
+            while elim is not None:
+                naive_steps.append(elim)
+                nbrs = naive_graph[elim]
+                for u, v in itertools.combinations(nbrs, 2):
+                    if v not in naive_graph[u]:
+                        naive_graph[u].add(v)
+                        naive_graph[v].add(u)
+                for u in list(naive_graph[elim]):
+                    naive_graph[u].remove(elim)
+                del naive_graph[elim]
+                elim = min_fill_in_heuristic(naive_graph)
+
+            incr_steps = []
+            elim = fill_heuristic.best_node(incr_graph)
+            while elim is not None:
+                incr_steps.append(elim)
+                nbrs = incr_graph[elim]
+                for u, v in itertools.combinations(nbrs, 2):
+                    if v not in incr_graph[u]:
+                        incr_graph[u].add(v)
+                        incr_graph[v].add(u)
+                for u in list(incr_graph[elim]):
+                    incr_graph[u].remove(elim)
+                del incr_graph[elim]
+                elim = fill_heuristic.best_node(incr_graph)
+
+            assert incr_steps == naive_steps

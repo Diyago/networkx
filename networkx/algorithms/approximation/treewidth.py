@@ -82,7 +82,8 @@ def treewidth_min_fill_in(G):
     Treewidth decomposition : (int, Graph) tuple
         2-tuple with treewidth and the corresponding decomposed tree.
     """
-    return treewidth_decomp(G, min_fill_in_heuristic)
+    fill_heuristic = MinFillInHeuristic(G)
+    return treewidth_decomp(G, fill_heuristic.best_node)
 
 
 class MinDegreeHeuristic:
@@ -116,7 +117,7 @@ class MinDegreeHeuristic:
 
         # get the next valid (minimum degree) node
         while self._degreeq:
-            (min_degree, _, elim_node) = heappop(self._degreeq)
+            min_degree, _, elim_node = heappop(self._degreeq)
             if elim_node not in graph or len(graph[elim_node]) != min_degree:
                 # outdated entry in degreeq
                 continue
@@ -132,8 +133,114 @@ class MinDegreeHeuristic:
         return None
 
 
+def _fill_in_count(graph_dict, node):
+    """Return the number of missing edges among ``node``'s neighbors."""
+    nbrs_list = list(graph_dict[node])
+    num_fill_in = 0
+    for i, u in enumerate(nbrs_list):
+        neighbors_of_u = graph_dict[u]
+        for v in nbrs_list[i + 1 :]:
+            if v not in neighbors_of_u:
+                num_fill_in += 1
+    return num_fill_in
+
+
+class MinFillInHeuristic:
+    """Implements the Minimum Fill-in heuristic with incremental updates.
+
+    Same elimination choices as :func:`min_fill_in_heuristic`, but maintains
+    fill-in scores in a heap and only recomputes scores for nodes whose
+    neighborhoods are affected by an elimination (neighbors of the eliminated
+    node, plus common neighbors of each newly added fill edge).
+    """
+
+    def __init__(self, graph):
+        self._ord = {n: i for i, n in enumerate(graph)}
+        self._count = itertools.count()
+        self._fill = {}
+        self._heap = []
+        # dict-of-sets copy for the initial fill-in scores
+        adj = {n: set(graph[n]) - {n} for n in graph}
+        for n, nbrs in adj.items():
+            fill = _fill_in_count(adj, n)
+            self._fill[n] = fill
+            self._heap.append((fill, len(nbrs), self._ord[n], next(self._count), n))
+        heapify(self._heap)
+        self._prev_nbrs = None
+        self._missing_pairs = ()
+
+    def _push(self, node, graph):
+        heappush(
+            self._heap,
+            (
+                self._fill[node],
+                len(graph[node]),
+                self._ord[node],
+                next(self._count),
+                node,
+            ),
+        )
+
+    def best_node(self, graph):
+        # Apply fill-in updates implied by the previous elimination.
+        if self._prev_nbrs is not None:
+            nbrs_set = {n for n in self._prev_nbrs if n in graph}
+            if not self._missing_pairs:
+                # Simplicial elimination: neighborhood of each neighbor only
+                # loses the eliminated node (N(v) was already a clique).
+                for u in nbrs_set:
+                    self._fill[u] -= len(graph[u] - nbrs_set)
+                    self._push(u, graph)
+            else:
+                # Each new fill edge (a, b) decreases fill-in of every common
+                # neighbor outside N(v). Neighbors of v need a full recompute
+                # because their neighborhoods changed.
+                for a, b in self._missing_pairs:
+                    if a in graph and b in graph:
+                        for w in graph[a] & graph[b]:
+                            if w not in nbrs_set:
+                                self._fill[w] -= 1
+                                self._push(w, graph)
+                for u in nbrs_set:
+                    self._fill[u] = _fill_in_count(graph, u)
+                    self._push(u, graph)
+
+        while self._heap:
+            fill, deg, _, _, node = heappop(self._heap)
+            if node not in graph:
+                continue
+            cur_deg = len(graph[node])
+            cur_fill = self._fill[node]
+            if cur_deg != deg or cur_fill != fill:
+                # stale heap entry
+                continue
+            if cur_deg == len(graph) - 1 and all(
+                len(graph[x]) == cur_deg for x in graph
+            ):
+                # fully connected: abort condition
+                return None
+
+            nbrs = graph[node]
+            # Copy: treewidth_decomp mutates the neighbor set later.
+            self._prev_nbrs = set(nbrs)
+            if cur_fill == 0:
+                self._missing_pairs = ()
+            else:
+                missing = []
+                nbrs_list = list(nbrs)
+                for i, a in enumerate(nbrs_list):
+                    neighbors_of_a = graph[a]
+                    for b in nbrs_list[i + 1 :]:
+                        if b not in neighbors_of_a:
+                            missing.append((a, b))
+                self._missing_pairs = missing
+            return node
+
+        return None
+
+
 def min_fill_in_heuristic(graph_dict):
-    """Implements the Minimum Degree heuristic.
+    """Implements the Minimum Fill-in heuristic.
 
     graph_dict: dict keyed by node to sets of neighbors (no self-loops)
 
@@ -142,6 +249,11 @@ def min_fill_in_heuristic(graph_dict):
     possible. This algorithm chooses the nodes using the Minimum Fill-In
     heuristic. The running time of the algorithm is :math:`O(V^3)` and it uses
     additional constant memory.
+
+    Notes
+    -----
+    :func:`treewidth_min_fill_in` uses :class:`MinFillInHeuristic`, which
+    returns the same elimination choices with incremental score updates.
     """
 
     if len(graph_dict) == 0:
@@ -161,15 +273,17 @@ def min_fill_in_heuristic(graph_dict):
 
     for node in nodes_by_degree:
         num_fill_in = 0
-        nbrs = graph_dict[node]
-        for nbr in nbrs:
-            # count how many nodes in nbrs current nbr is not connected to
-            # subtract 1 for the node itself
-            num_fill_in += len(nbrs - graph_dict[nbr]) - 1
-            if num_fill_in >= 2 * min_fill_in:
-                break
-
-        num_fill_in /= 2  # divide by 2 because of double counting
+        nbrs_list = list(graph_dict[node])
+        for i, nbr in enumerate(nbrs_list):
+            neighbors_of_nbr = graph_dict[nbr]
+            for other in nbrs_list[i + 1 :]:
+                if other not in neighbors_of_nbr:
+                    num_fill_in += 1
+                    if num_fill_in >= min_fill_in:
+                        break
+            else:
+                continue
+            break
 
         if num_fill_in < min_fill_in:  # update min-fill-in node
             if num_fill_in == 0:
@@ -206,9 +320,10 @@ def treewidth_decomp(G, heuristic=min_fill_in_heuristic):
     while elim_node is not None:
         # connect all neighbors with each other
         nbrs = graph_dict[elim_node]
-        for u, v in itertools.permutations(nbrs, 2):
+        for u, v in itertools.combinations(nbrs, 2):
             if v not in graph_dict[u]:
                 graph_dict[u].add(v)
+                graph_dict[v].add(u)
 
         # push node and its current neighbors on stack
         node_stack.append((elim_node, nbrs))
@@ -229,7 +344,7 @@ def treewidth_decomp(G, heuristic=min_fill_in_heuristic):
 
     while node_stack:
         # get node and its neighbors from the stack
-        (curr_node, nbrs) = node_stack.pop()
+        curr_node, nbrs = node_stack.pop()
 
         # find a bag all neighbors are in
         old_bag = None
